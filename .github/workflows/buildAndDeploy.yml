@@ -74,8 +74,10 @@ jobs:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          # 複数行にすると1行につながって実行されるため、&& でつないで1行で書く
-          script: mkdir -p /home/j22069yn/sakaki-map/dist && find /home/j22069yn/sakaki-map/dist -mindepth 1 -delete
+          # サーバー側の制限スクリプト（~/.ssh/GitHubActions_restriction.sh）は、
+          # scp・tar・mkdir・rm で始まるコマンドを1つだけ、シェルを通さずに実行する。
+          # そのため && や ; は使えない（* はスクリプト側で展開される）
+          script: rm -rf /home/j22069yn/sakaki-map/dist/*
 
       # 5. SCPでサーバーへ転送（dist の中身を dist に入れる）
       - name: Copy frontend to server
