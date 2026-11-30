@@ -65,7 +65,20 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/sakaki-map-backend:v${{ steps.auto_tag.outputs.tag }}
             ${{ secrets.DOCKERHUB_USERNAME }}/sakaki-map-backend:latest
 
-      # 4. SCPでサーバーへ転送
+      # 4. サーバーの dist の中身を空にする
+      # dist はコンテナに --bind しているので、フォルダー自体は消さずに中身だけ消す
+      # （scp-action の rm: true はフォルダーごと作り直すため、再起動するまで画面が出なくなる）
+      - name: Clean frontend on server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            mkdir -p /home/j22069yn/sakaki-map/dist
+            find /home/j22069yn/sakaki-map/dist -mindepth 1 -delete
+
+      # 5. SCPでサーバーへ転送（dist の中身を dist に入れる）
       - name: Copy frontend to server
         uses: appleboy/scp-action@v0.1.7
         with:
@@ -73,4 +86,5 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           source: "dist"
-          target: "/home/j22069yn/sakaki-map"
+          target: "/home/j22069yn/sakaki-map/dist"
+          strip_components: 1

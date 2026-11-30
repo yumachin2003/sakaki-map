@@ -29,3 +29,7 @@ venv
 *.db
 frontend/src/lv4/upload/*.json
 __pycache__
+
+# 環境変数・シークレット
+.env
+.env.*

@@ -529,6 +529,10 @@ def delete_account():
     if not account_id and not username:
         return jsonify({'error': '削除対象の「id」または「username」を指定してください'}), 400
 
+    # 本人以外が削除できないよう、パスワードを必須にする
+    if not password:
+        return jsonify({'error': '「password」は必須項目です'}), 400
+
     try:
         account = None
         if account_id:
@@ -539,11 +543,10 @@ def delete_account():
         if not account:
             return jsonify({'error': '指定されたアカウントが見つかりません'}), 404
 
-        # パスワードがリクエストに含まれている場合は認証チェック
-        if password:
-            hashed_password = hashlib.sha256(str(password).encode()).hexdigest()
-            if account.password_hash != hashed_password:
-                return jsonify({'error': 'パスワードが間違っています'}), 401
+        # パスワードの認証チェック
+        hashed_password = hashlib.sha256(str(password).encode()).hexdigest()
+        if not account.password_hash or account.password_hash != hashed_password:
+            return jsonify({'error': 'パスワードが間違っています'}), 401
 
         target_id = account.id
 
