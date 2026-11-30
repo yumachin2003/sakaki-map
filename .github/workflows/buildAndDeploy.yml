@@ -74,9 +74,8 @@ jobs:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          script: |
-            mkdir -p /home/j22069yn/sakaki-map/dist
-            find /home/j22069yn/sakaki-map/dist -mindepth 1 -delete
+          # 複数行にすると1行につながって実行されるため、&& でつないで1行で書く
+          script: mkdir -p /home/j22069yn/sakaki-map/dist && find /home/j22069yn/sakaki-map/dist -mindepth 1 -delete
 
       # 5. SCPでサーバーへ転送（dist の中身を dist に入れる）
       - name: Copy frontend to server
