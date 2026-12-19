@@ -2,8 +2,9 @@ import os
 import json
 import hashlib
 import base64
+import uuid
 from urllib.parse import urlparse
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_sqlalchemy import SQLAlchemy
 from flask_cors import CORS
 from webauthn import (
@@ -39,6 +40,12 @@ db_dir = os.path.join(base_dir, 'instance')
 os.makedirs(db_dir, exist_ok=True)
 app.config['SQLALCHEMY_DATABASE_URI'] = f"sqlite:///{os.path.join(db_dir, 'sakaki_map.db')}"
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+# 思い出の画像の保存先（DB と同じ instance フォルダーの中。dist はデプロイのたびに中身を消すので使わない）
+MEMORY_IMAGE_DIR = os.path.join(db_dir, 'memory_images')
+os.makedirs(MEMORY_IMAGE_DIR, exist_ok=True)
+# 受け取るリクエストの大きさの上限（画像のアップロード用）
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024
 
 db = SQLAlchemy(app)
 
@@ -238,6 +245,58 @@ def upload_memories():
         print(f"Error saving memories: {e}")
         return jsonify({'error': f'保存エラー: 入力データを確認すること。詳細: {str(e)}'}), 500
 
+
+# 受け取れる画像の種類（ファイルの先頭のバイト列 → 保存するときの拡張子）
+_IMAGE_SIGNATURES = [
+    (b'\xff\xd8\xff', 'jpg'),
+    (b'\x89PNG\r\n\x1a\n', 'png'),
+]
+
+def _image_extension(head):
+    """ファイルの先頭のバイト列から画像の種類を判定する（受け取れない種類なら None）。"""
+    for signature, extension in _IMAGE_SIGNATURES:
+        if head.startswith(signature):
+            return extension
+    return None
+
+# POST /api/memories/images : 思い出の画像を1枚受け取って保存する（multipart/form-data の「image」）
+# 返す imageUrl を POST /api/memories の「imageUrl」に入れると、思い出に画像が付く
+@app.route(f'{BASE_PATH}/api/memories/images', methods=['POST'])
+def upload_memory_image():
+    file = request.files.get('image')
+    if file is None:
+        return jsonify({'error': '「image」に画像ファイルを入れること'}), 400
+
+    data = file.read()
+    if not data:
+        return jsonify({'error': '画像ファイルが空である'}), 400
+
+    # 拡張子や Content-Type は偽れるので、中身の先頭で JPEG・PNG かを確かめる
+    extension = _image_extension(data[:8])
+    if extension is None:
+        return jsonify({'error': 'JPEG か PNG の画像のみ受け付ける'}), 400
+
+    filename = f'{uuid.uuid4().hex}.{extension}'
+    try:
+        with open(os.path.join(MEMORY_IMAGE_DIR, filename), 'wb') as f:
+            f.write(data)
+    except OSError as e:
+        print(f"Error saving memory image: {e}")
+        return jsonify({'error': '画像の保存に失敗した'}), 500
+
+    # 既存の画像（static/images/...）と同じく、BASE_PATH からの相対パスで返す
+    return jsonify({'imageUrl': f'api/memories/images/{filename}'}), 201
+
+# GET /api/memories/images/<filename> : 保存した思い出の画像を返す
+@app.route(f'{BASE_PATH}/api/memories/images/<path:filename>', methods=['GET'])
+def memory_image(filename):
+    # send_from_directory はフォルダーの外を指す名前（../ など）を受け付けない
+    # 同じ名前で中身が変わることはないので、長くキャッシュさせる
+    return send_from_directory(MEMORY_IMAGE_DIR, filename, max_age=60 * 60 * 24 * 365)
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({'error': '画像が大きすぎる（10MB まで）'}), 413
 
 # POST /api/update-path : 画像パスを更新する（Viteプラグインからの送信用）
 @app.route(f'{BASE_PATH}/api/update-path', methods=['POST'])
