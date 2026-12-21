@@ -578,19 +578,23 @@ def register_account():
 
 
 # POST/DELETE /api/accounts/delete : アカウントを削除する
+# 本人確認は、パスワード（「password」）か、パスキーの署名（「credential」）のどちらかで行う。
+# パスキーで確認するときは、先に /api/accounts/passkey/login/options に「account_id」を送ってチャレンジを受け取り、
+# そのチャレンジに端末のパスキーで署名したものを「credential」に入れる（ログインの verify と同じ形）
 @app.route(f'{BASE_PATH}/api/accounts/delete', methods=['POST', 'DELETE'])
 def delete_account():
     data = request.get_json(silent=True) or {}
     account_id = data.get('id') or data.get('account_id') or request.args.get('id') or request.args.get('account_id')
     username = data.get('username') or request.args.get('username')
     password = data.get('password')
+    credential = data.get('credential')
 
     if not account_id and not username:
         return jsonify({'error': '削除対象の「id」または「username」を指定してください'}), 400
 
-    # 本人以外が削除できないよう、パスワードを必須にする
-    if not password:
-        return jsonify({'error': '「password」は必須項目です'}), 400
+    # 本人以外が削除できないよう、パスワードかパスキーの署名を必須にする
+    if not password and not credential:
+        return jsonify({'error': '「password」またはパスキーの「credential」が必要です'}), 400
 
     try:
         account = None
@@ -602,10 +606,20 @@ def delete_account():
         if not account:
             return jsonify({'error': '指定されたアカウントが見つかりません'}), 404
 
-        # パスワードの認証チェック
-        hashed_password = hashlib.sha256(str(password).encode()).hexdigest()
-        if not account.password_hash or account.password_hash != hashed_password:
-            return jsonify({'error': 'パスワードが間違っています'}), 401
+        if credential:
+            # パスキーの署名の認証チェック（このアカウントに登録されたパスキーで署名されているか）
+            passkey, error = _verify_passkey_assertion(credential)
+            if error:
+                db.session.rollback()
+                return jsonify({'error': error[0]}), error[1]
+            if passkey.account_id != account.id:
+                db.session.rollback()
+                return jsonify({'error': 'このアカウントのパスキーではありません'}), 403
+        else:
+            # パスワードの認証チェック
+            hashed_password = hashlib.sha256(str(password).encode()).hexdigest()
+            if not account.password_hash or account.password_hash != hashed_password:
+                return jsonify({'error': 'パスワードが間違っています'}), 401
 
         target_id = account.id
 
@@ -780,28 +794,26 @@ def passkey_login_options():
     return jsonify(json.loads(options_to_json(options))), 200
 
 
-# POST /api/accounts/passkey/login/verify : パスキー認証を検証してログインする
-@app.route(f'{BASE_PATH}/api/accounts/passkey/login/verify', methods=['POST'])
-def passkey_login_verify():
-    data = request.get_json(silent=True) or {}
-    credential = data.get('credential') or data
+def _verify_passkey_assertion(credential):
+    """パスキーの署名（assertion）を検証し、使われたパスキーを返す。
+    成功したら (passkey, None)、失敗したら (None, (エラーメッセージ, ステータスコード)) を返す。
+    署名の回数（sign_count）は更新するが、コミットは呼び出し側で行う。"""
     cred_id = credential.get('id')
-
     if not cred_id:
-        return jsonify({'error': '「credential.id」が必要です'}), 400
+        return None, ('「credential.id」が必要です', 400)
 
     try:
         challenge_b64 = _extract_challenge_from_credential(credential)
     except Exception:
-        return jsonify({'error': 'clientDataJSONの解析に失敗しました'}), 400
+        return None, ('clientDataJSONの解析に失敗しました', 400)
 
     challenge_entry = _passkey_challenges.pop(challenge_b64, None) if challenge_b64 else None
     if not challenge_entry:
-        return jsonify({'error': '無効または期限切れのチャレンジです'}), 400
+        return None, ('無効または期限切れのチャレンジです', 400)
 
     passkey = PasskeyCredential.query.filter_by(credential_id=cred_id).first()
     if not passkey:
-        return jsonify({'error': '登録済みのパスキーが見つかりません'}), 404
+        return None, ('登録済みのパスキーが見つかりません', 404)
 
     rp_id, _, origin = _get_webauthn_rp()
 
@@ -814,10 +826,27 @@ def passkey_login_verify():
             credential_public_key=passkey.public_key,
             credential_current_sign_count=passkey.sign_count,
         )
+    except Exception as e:
+        print(f"Error verifying passkey assertion: {e}")
+        return None, (f'パスキー認証エラー: {str(e)}', 401)
 
-        passkey.sign_count = verification.new_sign_count
+    passkey.sign_count = verification.new_sign_count
+    return passkey, None
+
+
+# POST /api/accounts/passkey/login/verify : パスキー認証を検証してログインする
+@app.route(f'{BASE_PATH}/api/accounts/passkey/login/verify', methods=['POST'])
+def passkey_login_verify():
+    data = request.get_json(silent=True) or {}
+    credential = data.get('credential') or data
+
+    passkey, error = _verify_passkey_assertion(credential)
+    if error:
+        db.session.rollback()
+        return jsonify({'error': error[0]}), error[1]
+
+    try:
         db.session.commit()
-
         return jsonify({
             'message': 'パスキーでのログインに成功しました',
             'account': passkey.account.to_dict(),
